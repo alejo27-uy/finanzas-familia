@@ -149,11 +149,14 @@
     const parts = (location.hash || '#/inicio').slice(2).split('/');
     const fn = ROUTES[parts[0]] || ROUTES.inicio;
     $$('nav a').forEach((a) => a.classList.toggle('on', a.dataset.more ? !['inicio', 'movs', 'flujo'].includes(parts[0]) : a.getAttribute('href') === '#/' + parts[0]));
+    $('#view').className = ['inicio', 'movs', 'flujo', 'extractos', undefined, ''].includes(parts[0]) && !parts[1] ? 'w' : '';
     try { $('#view').innerHTML = fn(parts[1]); } catch (e) { fail(e); }
     window.scrollTo(0, 0);
   }
   const rerender = () => { const y = window.scrollY; route(); window.scrollTo(0, y); };
   window.addEventListener('hashchange', route);
+  const MQ = window.matchMedia('(min-width: 900px)'), wide = () => MQ.matches;
+  MQ.addEventListener('change', () => { if (S.gid && !$('#sheet').className) route(); });
 
   // ---------- Hoja modal (formularios) ----------
   let sheetCb = null;
@@ -313,8 +316,12 @@
       const c = cat(m.category_id), a = acc(m.account_id);
       return L.norm([m.description, c && c.name, a && a.name].join(' ')).includes(ql);
     });
-    return `${monthNav()}<input class="search" placeholder="Buscar…" value="${esc(S.q)}" data-in="search">
-      ${list.length ? `<ul class="list card">${list.map(movRow).join('')}</ul>` : '<p class="empty">Sin movimientos este mes.</p>'}`;
+    const tot = { g: { ARS: 0, USD: 0 }, i: { ARS: 0, USD: 0 } }; list.forEach((m) => { if (m.type === 'gasto') tot.g[m.currency] += +m.amount; else if (m.type === 'ingreso') tot.i[m.currency] += +m.amount; });
+    const body = !list.length ? '<p class="empty">Sin movimientos este mes.</p>' : !wide() ? `<ul class="list card">${list.map(movRow).join('')}</ul>` : `<div class="card tbl"><table class="lft"><thead><tr><th>Fecha</th><th>Descripción</th><th>Categoría</th><th>Cuenta / medio de pago</th><th>Cuotas</th><th>Importe</th></tr></thead><tbody>${list.map((m) => {
+      const a = acc(m.account_id), t = acc(m.to_account_id), c = cat(m.category_id), isT = m.type === 'transferencia' || m.type === 'pago_tarjeta';
+      return `<tr data-act="editMov" data-id="${m.id}"><td>${dmy(m.mov_date)}</td><td>${esc(m.description || (isT ? (m.type === 'pago_tarjeta' ? 'Pago de tarjeta' : 'Pase entre cuentas') : '—'))}${m.attachment_path ? ' 📎' : ''}</td><td>${isT ? '⇄ Pase' : esc(c ? (c.icon || '') + ' ' + c.name : '—')}</td><td>${esc(isT ? (a ? a.name : '—') + ' → ' + (t ? t.name : '—') : a ? a.name : (m.loan_id ? 'Recibo de sueldo' : '—'))}</td><td>${m.installments > 1 ? m.installments : ''}</td><td class="${m.type === 'gasto' ? 'neg' : m.type === 'ingreso' ? 'pos' : 'muted'}">${m.type === 'gasto' ? '−' : ''}${money(m.amount, m.currency)}</td></tr>`; }).join('')}</tbody>
+      <tfoot><tr><td colspan="5">Gastos ${both(tot.g)} · Ingresos ${both(tot.i)}</td><td>${list.length} mov.</td></tr></tfoot></table></div>`;
+    return `${monthNav()}<input class="search" placeholder="Buscar…" value="${esc(S.q)}" data-in="search">${body}`;
   };
 
   // ---------- Inicio ----------
@@ -347,7 +354,7 @@
     const now = L.ym(L.today());
     const prox = L.projection(ctx(), now, 2).flatMap((b) => b.items).filter((i) => i.kind !== 'personal' && i.due && i.due >= L.today()).sort((a, b) => (a.due < b.due ? -1 : 1)).slice(0, 6);
     const unpaid = S.wpays.filter((p) => !p.paid), pend = S.lines.filter((l) => l.status === 'pendiente').length;
-    return `${monthNav()}
+    return `${monthNav()}<div class="dash"><div>
       <div class="kpis"><div class="card kpi"><small>Gastos del mes</small><b class="neg">${both(t.g)}</b>${budTot ? `<small>Presupuesto ${money(budTot, 'ARS')}</small>` : ''}</div>
         <div class="card kpi"><small>Ingresos del mes</small><b class="pos">${both(t.i)}</b></div></div>
       ${unpaid.length || pend ? `<div class="card alert">${unpaid.length ? `<a href="#/personal">💸 ${unpaid.length} pago${unpaid.length > 1 ? 's' : ''} al personal pendiente${unpaid.length > 1 ? 's' : ''}: ${money(unpaid.reduce((s, p) => s + +p.total, 0), 'ARS')}</a>` : ''}${pend ? `<a href="#/extractos">🧾 ${pend} línea${pend > 1 ? 's' : ''} de extracto por conciliar</a>` : ''}</div>` : ''}
@@ -357,13 +364,13 @@
         return `<div class="bar"><div class="bar-h"><span>${esc(r.c.icon || '')} ${esc(r.c.name)}</span><span class="${over ? 'neg' : ''}">${money(r.v.ARS, 'ARS')}${r.v.USD ? ' + ' + money(r.v.USD, 'USD') : ''}${r.b ? ' <small>/ ' + num(r.b) + '</small>' : ''}</span></div>
           <div class="track"><i class="${over ? 'over' : ''}" style="width:${Math.min(100, (v / max) * 100).toFixed(1)}%"></i>${r.b ? `<u style="left:${Math.min(100, (r.b / max) * 100).toFixed(1)}%"></u>` : ''}</div></div>`;
       }).join('')}</div>` : '<p class="empty">Todavía no hay gastos cargados este mes. Tocá el botón + para empezar.</p>'}
-      <h3>Posición</h3>
+      </div><div><h3>Posición</h3>
       <div class="card"><div class="kv"><span>Disponible (bancos, inversiones, efectivo)</span><b>${both(nw.cash)}</b></div>
         <div class="kv"><span>Deuda en tarjetas</span><b class="neg">${both(nw.card)}</b></div>
         <div class="kv"><span>Deuda con el accionista (corporativas)</span><b class="neg">${both(nw.corp)}</b></div>
         <div class="kv"><span>Préstamos y leasing</span><b class="neg">${both(nw.loan)}</b></div></div>
       <h3>Próximos vencimientos</h3>
-      ${prox.length ? `<ul class="list card">${prox.map((i) => `<li class="item"><span class="ico">${i.kind === 'tarjeta' ? '💳' : '🚗'}</span><span class="grow"><b>${esc(i.label)}</b><small>Vence ${dmy(i.due)}${i.payroll ? ' · por recibo de sueldo' : ''}</small></span><span class="amt">${money(i.amount, i.currency)}</span></li>`).join('')}</ul>` : '<p class="empty">Sin vencimientos cargados.</p>'}`;
+      ${prox.length ? `<ul class="list card">${prox.map((i) => `<li class="item"><span class="ico">${i.kind === 'tarjeta' ? '💳' : '🚗'}</span><span class="grow"><b>${esc(i.label)}</b><small>Vence ${dmy(i.due)}${i.payroll ? ' · por recibo de sueldo' : ''}</small></span><span class="amt">${money(i.amount, i.currency)}</span></li>`).join('')}</ul>` : '<p class="empty">Sin vencimientos cargados.</p>'}</div></div>`;
   };
 
   // ---------- Flujo ----------
@@ -371,10 +378,26 @@
     const P = L.projection(ctx(), L.ym(L.today()), 12);
     const tot = { ARS: 0, USD: 0 }; P.forEach((b) => b.items.forEach((i) => { if (i.kind !== 'personal') tot[i.currency] += i.amount; }));
     S._proj = P;
+    if (wide()) return flujoWide(P, tot);
     return `<h2>Flujo comprometido</h2><p class="muted">Cuotas de tarjeta, préstamos y personal, por mes de pago. Total ya comprometido a 12 meses (sin personal): <b>${both(tot)}</b></p>
       ${P.map((b, bi) => `<div class="card"><div class="kv head"><b>${mesName(b.ym)}</b><b>${both(b.total)}</b></div>
-        ${b.items.length ? b.items.sort((x, y) => y.amount - x.amount).map((i, ii) => `<div class="kv ${i.kind === 'tarjeta' ? 'tap' : ''}" ${i.kind === 'tarjeta' ? `data-act="projDetail" data-b="${bi}" data-i="${ii}"` : ''}><span>${i.kind === 'tarjeta' ? '💳' : i.kind === 'prestamo' ? '🚗' : '🧹'} ${esc(i.label)}${i.payroll ? ' <small>(recibo)</small>' : ''}</span><span>${money(i.amount, i.currency)}</span></div>`).join('') : '<p class="empty sm">Sin compromisos.</p>'}</div>`).join('')}`;
+        ${b.items.length ? b.items.map((i, ii) => `<div class="kv ${i.kind === 'tarjeta' ? 'tap' : ''}" ${i.kind === 'tarjeta' ? `data-act="projDetail" data-b="${bi}" data-i="${ii}"` : ''}><span>${i.kind === 'tarjeta' ? '💳' : i.kind === 'prestamo' ? '🚗' : '🧹'} ${esc(i.label)}${i.payroll ? ' <small>(recibo)</small>' : ''}</span><span>${money(i.amount, i.currency)}</span></div>`).join('') : '<p class="empty sm">Sin compromisos.</p>'}</div>`).join('')}`;
   };
+
+  function flujoWide(P, tot) {
+    const ORD = { tarjeta: 0, prestamo: 1, personal: 2 }, ICO = { tarjeta: '💳', prestamo: '🚗', personal: '🧹' };
+    const nameOf = (i) => (i.kind === 'tarjeta' ? i.label : i.kind === 'prestamo' ? ((S.loans.find((l) => l.id === i.ref) || {}).name || i.label) + (i.payroll ? ' (recibo)' : '') : ((S.workers.find((w) => w.id === i.ref) || {}).name || i.label) + ' (estimado)');
+    const tables = ['ARS', 'USD'].map((cur) => {
+      const rows = {};
+      P.forEach((b, bi) => b.items.forEach((i, ii) => { if (i.currency !== cur) return; const k = i.kind + '|' + i.ref, r = rows[k] || (rows[k] = { kind: i.kind, label: nameOf(i), cells: {}, tot: 0 }), c = r.cells[bi] || (r.cells[bi] = { v: 0 }); c.v += i.amount; c.i = ii; r.tot += i.amount; }));
+      const list = Object.values(rows).sort((a, b) => ORD[a.kind] - ORD[b.kind] || b.tot - a.tot);
+      if (!list.length) return '';
+      return `<h3>${cur === 'USD' ? 'En dólares' : 'En pesos'}</h3><div class="card tbl"><table class="mx"><thead><tr><th>Concepto</th>${P.map((b) => `<th>${MES[+b.ym.slice(5) - 1].slice(0, 3)} ${b.ym.slice(2, 4)}</th>`).join('')}<th>Total</th></tr></thead><tbody>
+        ${list.map((r) => `<tr><td>${ICO[r.kind]} ${esc(r.label)}</td>${P.map((b, bi) => { const c = r.cells[bi]; return c ? `<td ${r.kind === 'tarjeta' ? `class="tap" data-act="projDetail" data-b="${bi}" data-i="${c.i}"` : ''}>${nf0.format(c.v)}</td>` : '<td class="muted">–</td>'; }).join('')}<td><b>${nf0.format(r.tot)}</b></td></tr>`).join('')}</tbody>
+        <tfoot><tr><td>Total</td>${P.map((b) => `<td>${nf0.format(b.total[cur])}</td>`).join('')}<td>${nf0.format(list.reduce((s, r) => s + r.tot, 0))}</td></tr></tfoot></table></div>`;
+    }).join('');
+    return `<h2>Flujo comprometido</h2><p class="muted">Cuotas de tarjeta, préstamos y personal, por mes de pago. Total ya comprometido a 12 meses (sin personal): <b>${both(tot)}</b>. Tocá una celda de tarjeta para ver los consumos.</p>${tables || '<p class="empty">Sin compromisos cargados.</p>'}`;
+  }
 
   // ---------- Más ----------
   ROUTES.mas = () => {
@@ -618,7 +641,7 @@
     return { movs: S.movs, lines: pend, rules: S.rules, accById: byId(S.accounts), linked: new Set(S.lines.filter((l) => l.movement_id).map((l) => l.movement_id)) };
   }
   function sugText(l, s) {
-    if (s.kind === 'match') return 'Conciliar con: ' + (s.mov.description || (cat(s.mov.category_id) || {}).name || 'movimiento') + ' (' + dm(s.mov.mov_date) + ')';
+    if (s.kind === 'match') return 'Conciliar con: ' + (s.mov.description || (cat(s.mov.category_id) || {}).name || (s.mov.type === 'pago_tarjeta' ? 'pago de tarjeta' : s.mov.type === 'transferencia' ? 'pase entre cuentas' : 'movimiento')) + ' (' + dm(s.mov.mov_date) + ')';
     if (s.kind === 'pair') return 'Pase con ' + (acc(s.other.account_id) || {}).name;
     if (s.kind === 'rule') return s.rule.action === 'categoria' ? 'Categoría: ' + ((cat(s.rule.category_id) || {}).name || '?') : s.rule.action === 'transferencia' ? 'Pase con ' + ((acc(s.rule.counter_account_id) || {}).name || '?') : 'Ignorar';
     return '';
