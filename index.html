@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Finanzas Familia</title>
+  <meta name="theme-color" content="#0f766e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Finanzas">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main id="view"><p class="empty">Cargando…</p></main>
+  <nav>
+    <a href="#/inicio"><i>🏠</i>Inicio</a>
+    <a href="#/movs"><i>📋</i>Movimientos</a>
+    <button class="fab" data-act="newMov" aria-label="Nuevo movimiento">+</button>
+    <a href="#/flujo"><i>📆</i>Flujo</a>
+    <a href="#/mas" data-more="1"><i>☰</i>Más</a>
+  </nav>
+  <div id="sheet"></div>
+  <div id="toast" class="toast" role="status"></div>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+  <script src="logic.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
