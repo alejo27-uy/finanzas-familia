@@ -37,7 +37,7 @@
   const S = { user: null, gid: null, group: null, members: [], month: L.ym(L.today()), q: '', recAcc: '' };
   const T = {
     fin_accounts: 'accounts', fin_categories: 'cats', fin_movements: 'movs', fin_budgets: 'budgets', fin_loans: 'loans',
-    fin_workers: 'workers', fin_worker_rates: 'rates', fin_worker_payments: 'wpays', fin_statement_lines: 'lines', fin_rules: 'rules',
+    fin_workers: 'workers', fin_worker_rates: 'rates', fin_worker_payments: 'wpays', fin_statement_lines: 'lines', fin_rules: 'rules', fin_ai_usage: 'usage',
   };
   Object.values(T).forEach((k) => (S[k] = []));
 
@@ -194,11 +194,61 @@
   }
   const catOpts = (kind) => [['', 'Sin categoría']].concat(S.cats.filter((c) => c.kind === kind && c.is_active).map((c) => [c.id, (c.icon ? c.icon + ' ' : '') + c.name]));
 
+  // ---------- Adjuntos y lectura con IA ----------
+  let ATT = null; // comprobante elegido en el formulario de movimiento
+  const fileToB64 = (blob) => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => ko(new Error('No se pudo leer el archivo')); r.readAsDataURL(blob); });
+  async function prepFile(file) { // las fotos se achican a 1568 px para gastar menos tokens
+    if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) return { blob: file, media_type: 'application/pdf', ext: 'pdf' };
+    if (!file.type.startsWith('image/')) throw new Error('Usá una foto o un PDF.');
+    let bmp; try { bmp = await createImageBitmap(file); } catch (e) { throw new Error('No se pudo abrir la imagen. Probá con JPG o PNG.'); }
+    const k = Math.min(1, 1568 / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.82));
+    return { blob, media_type: 'image/jpeg', ext: 'jpg' };
+  }
+  async function aiRead(mode, f, extra) {
+    const data = await fileToB64(f.blob);
+    const { data: res, error } = await sb.functions.invoke('fin-leer', { body: Object.assign({ mode, media_type: f.media_type, data }, extra || {}) });
+    if (error) { let msg = error.message; try { const j = await error.context.json(); if (j.error) msg = j.error; } catch (e) { /* sin detalle */ } throw new Error(msg); }
+    if (!res || res.error) throw new Error((res && res.error) || 'Sin respuesta');
+    if (res.usage) S.usage.push({ kind: mode, input_tokens: res.usage.input_tokens, output_tokens: res.usage.output_tokens, created_at: new Date().toISOString() });
+    return res;
+  }
+  async function uploadAtt(f) {
+    const path = S.gid + '/' + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2)) + '.' + f.ext;
+    const { error } = await sb.storage.from('comprobantes').upload(path, f.blob, { contentType: f.media_type });
+    if (error) throw error; return path;
+  }
+  const removeAtt = (path) => (path ? sb.storage.from('comprobantes').remove([path]).catch(() => {}) : null);
+  async function onMovFile(input) {
+    const file = input.files[0], form = $('#sheetForm'); if (!file || !form) return;
+    const lbl = $('#attLbl'), info = $('#attInfo');
+    ATT = await prepFile(file);
+    lbl.textContent = 'Comprobante listo (' + Math.round(ATT.blob.size / 1024) + ' KB)';
+    if (!$('[name=ai]', form).checked) { info.textContent = 'Se guarda junto al movimiento.'; return; }
+    info.textContent = 'Leyendo con IA…';
+    try {
+      const { result: r } = await aiRead('factura', ATT, { categories: S.cats.filter((c) => c.kind === 'gasto' && c.is_active).map((c) => c.name) });
+      if (!$('#sheetForm')) return;
+      const set = (n, v) => { if (v != null && v !== '') $('[name=' + n + ']', form).value = v; };
+      if (r.importe_total) set('amount', String(L.round2(Math.abs(r.importe_total))).replace('.', ','));
+      if (r.moneda) { const rb = $('[name=currency][value=' + (r.moneda === 'USD' ? 'USD' : 'ARS') + ']', form); if (rb) rb.checked = true; }
+      if (r.fecha && L.parseDate(r.fecha)) set('mov_date', L.parseDate(r.fecha));
+      set('description', [r.comercio, r.descripcion].filter(Boolean).join(' · ').slice(0, 80));
+      const c = r.categoria && S.cats.find((x) => x.kind === 'gasto' && L.norm(x.name) === L.norm(r.categoria)); if (c) set('cat_g', c.id);
+      if (r.cuotas > 1) set('installments', r.cuotas);
+      info.textContent = 'Leído con IA (confianza ' + (r.confianza || 'media') + '). Revisá los datos antes de guardar.';
+      form.dispatchEvent(new Event('input'));
+    } catch (e) { info.textContent = 'No se pudo leer: ' + ((e && e.message) || 'error') + ' Cargá los datos a mano; el comprobante se guarda igual.'; }
+  }
+
   // ---------- Movimientos ----------
   function movForm(m, preset) {
     m = m || Object.assign({ type: 'gasto', currency: 'ARS', mov_date: L.today(), installments: 1 }, preset || {});
     const ui = m.type === 'transferencia' || m.type === 'pago_tarjeta' ? 'pase' : m.type;
     const lastAcc = localStorage.getItem('ff_acc') || '';
+    ATT = null;
     sheet(m.id ? 'Editar movimiento' : 'Nuevo movimiento', `
       ${seg('ui', [['gasto', 'Gasto'], ['ingreso', 'Ingreso'], ['pase', 'Pase / pago tarjeta']], ui)}
       <div class="row">${fld('Monto', money_in('amount', m.amount, 'required placeholder="0" class="big"'), 'grow')}${fld('Moneda', seg('currency', [['ARS', '$'], ['USD', 'US$']], m.currency))}</div>
@@ -209,7 +259,10 @@
       <label data-if="gasto">Categoría${sel('cat_g', catOpts('gasto'), m.type === 'gasto' ? m.category_id : '')}</label>
       <label data-if="ingreso">Categoría${sel('cat_i', catOpts('ingreso'), m.type === 'ingreso' ? m.category_id : '')}</label>
       ${fld('Descripción', inp('description', m.description, 'placeholder="Opcional"'))}
-      <p class="hint" data-if="cuotas" id="cuotaHint"></p>`, {
+      <p class="hint" data-if="cuotas" id="cuotaHint"></p>
+      <div class="row attach"><label class="btn file grow">📎 <span id="attLbl">${m.attachment_path ? 'Reemplazar comprobante' : 'Adjuntar factura o comprobante'}</span><input type="file" accept="image/*,application/pdf" data-in="movFile" hidden></label><label class="check"><input type="checkbox" name="ai" checked> Leer con IA</label></div>
+      ${m.attachment_path ? `<button type="button" class="link" data-act="viewAtt" data-path="${esc(m.attachment_path)}">Ver comprobante adjunto</button>` : ''}
+      <p class="hint" id="attInfo"></p>`, {
       onInput(form) {
         const f = new FormData(form), u = f.get('ui'), a = acc(f.get('account_id')), t = acc(f.get('to_account_id'));
         const show = { gasto: u === 'gasto', ingreso: u === 'ingreso', pase: u === 'pase', cuotas: u === 'gasto' && L.isCard(a), cross: u === 'pase' && t && t.currency !== f.get('currency') };
@@ -234,17 +287,18 @@
           row.type = o.ui; row.category_id = nz(o.ui === 'gasto' ? o.cat_g : o.cat_i);
           if (o.ui === 'gasto' && L.isCard(acc(row.account_id))) row.installments = Math.max(1, +o.installments || 1);
         }
+        if (ATT) { row.attachment_path = await uploadAtt(ATT); if (m.attachment_path) removeAtt(m.attachment_path); ATT = null; }
         if (m.id) await upd('fin_movements', m.id, row); else { await ins('fin_movements', row); if (row.account_id) localStorage.setItem('ff_acc', row.account_id); }
         toast('Guardado');
       },
-      onDelete: m.id ? async () => { const ls = S.lines.filter((l) => l.movement_id === m.id); await del('fin_movements', m.id); for (const l of ls) await upd('fin_statement_lines', l.id, { status: 'pendiente', movement_id: null }); } : null,
+      onDelete: m.id ? async () => { const ls = S.lines.filter((l) => l.movement_id === m.id); await del('fin_movements', m.id); removeAtt(m.attachment_path); for (const l of ls) await upd('fin_statement_lines', l.id, { status: 'pendiente', movement_id: null }); } : null,
     });
   }
   function movRow(m) {
     const a = acc(m.account_id), t = acc(m.to_account_id), c = cat(m.category_id);
     const isT = m.type === 'transferencia' || m.type === 'pago_tarjeta';
     const title = m.description || (isT ? (m.type === 'pago_tarjeta' ? 'Pago de tarjeta' : 'Pase entre cuentas') : (c ? c.name : (m.type === 'gasto' ? 'Gasto' : 'Ingreso')));
-    const sub = isT ? (a ? a.name : '—') + ' → ' + (t ? t.name : '—') : [c && m.description ? c.name : null, a ? a.name : (m.loan_id ? 'Recibo de sueldo' : null), m.installments > 1 ? m.installments + ' cuotas' : null].filter(Boolean).join(' · ');
+    const sub = isT ? (a ? a.name : '—') + ' → ' + (t ? t.name : '—') : [c && m.description ? c.name : null, a ? a.name : (m.loan_id ? 'Recibo de sueldo' : null), m.installments > 1 ? m.installments + ' cuotas' : null, m.attachment_path ? '📎' : null].filter(Boolean).join(' · ');
     const cls = m.type === 'gasto' ? 'neg' : m.type === 'ingreso' ? 'pos' : 'muted';
     return `<li class="item" data-act="editMov" data-id="${m.id}"><span class="ico">${isT ? '⇄' : esc((c && c.icon) || (m.type === 'gasto' ? '•' : '+'))}</span>
       <span class="grow"><b>${esc(title)}</b><small>${esc(sub)}</small></span>
@@ -575,9 +629,9 @@
     const safe = sug.filter((x) => x.s.conf === 'alta').length;
     S._sug = sug;
     return `<h2>Extractos y conciliación</h2>
-      <div class="card"><h3 class="t0">Importar extracto</h3><p class="muted">Excel o CSV descargado del home banking. La app reconoce las columnas y te muestra una vista previa antes de importar.</p>
+      <div class="card"><h3 class="t0">Importar extracto</h3><p class="muted">Excel o CSV del home banking, o el resumen en PDF o foto (se lee con IA). Siempre ves una vista previa antes de importar.</p>
         ${fld('Cuenta o tarjeta', sel('impAcc', accOpts(null, 'Elegir…'), S.recAcc, 'data-in="impAcc"'))}
-        <label class="btn wide file">Elegir archivo<input type="file" accept=".csv,.txt,.xls,.xlsx" data-in="impFile" hidden></label></div>
+        <label class="btn wide file">Elegir archivo<input type="file" accept=".csv,.txt,.xls,.xlsx,.pdf,application/pdf,image/*" data-in="impFile" hidden></label></div>
       <h3>Pendientes de conciliar (${list.length})</h3>
       ${safe ? `<button class="btn pri wide" data-act="recAll">Aceptar ${safe} sugerencia${safe > 1 ? 's' : ''} segura${safe > 1 ? 's' : ''}</button>` : ''}
       ${sug.length ? sug.slice(0, 80).map(({ l, s }, i) => `<div class="card rec"><div class="kv"><span><b>${esc(l.description || '(sin descripción)')}</b><small>${dmy(l.line_date)} · ${esc((acc(l.account_id) || {}).name)}</small></span><b class="${l.amount < 0 ? 'neg' : 'pos'}">${money(l.amount, l.currency)}</b></div>
@@ -590,24 +644,29 @@
     const head = IMP.map.headerRow >= 0 ? IMP.rows[IMP.map.headerRow] : [];
     const cols = [[-1, '—']]; for (let i = 0; i < nc; i++) cols.push([i, (head[i] ? String(head[i]) : 'Columna ' + (i + 1)).slice(0, 28)]);
     const c = (k, lab) => fld(lab, sel('m_' + k, cols, IMP.map[k]), 'grow');
-    sheet('Importar en ' + a.name, `<p class="hint">${esc(IMP.name)}. Revisá que las columnas estén bien asignadas.</p>
+    sheet('Importar en ' + a.name, IMP.ai ? `<p class="hint">${esc(IMP.name)} · leído con IA. Controlá el total de líneas y los importes contra el resumen antes de importar.${IMP.truncated ? ' <b class="neg">El archivo es largo y la lectura quedó incompleta: importá por partes.</b>' : ''}</p>
+      <label class="check"><input type="checkbox" name="invert"> Invertir signo de todas las líneas</label><div id="impPrev"></div>` : `<p class="hint">${esc(IMP.name)}. Revisá que las columnas estén bien asignadas.</p>
       <div class="row">${c('date', 'Fecha')}${c('desc', 'Descripción')}</div><div class="row">${c('amount', 'Importe (única col.)')}${c('balance', 'Saldo')}</div><div class="row">${c('debit', 'Débito')}${c('credit', 'Crédito')}</div>
       <div class="row">${fld('Moneda', seg('cur', [['ARS', '$'], ['USD', 'US$']], IMP.cur))}<label class="check grow"><input type="checkbox" name="invert" ${IMP.invert ? 'checked' : ''}> Invertir signo (consumos en positivo)</label></div>
       <div id="impPrev"></div>`, {
       ok: 'Importar',
       onInput(form) {
-        const f = new FormData(form); ['date', 'desc', 'amount', 'balance', 'debit', 'credit'].forEach((k) => (IMP.map[k] = +f.get('m_' + k)));
+        const f = new FormData(form);
+        if (IMP.ai) { const inv = !!f.get('invert'); IMP.lines = IMP.base.map((l) => Object.assign({}, l, { amount: inv ? -l.amount : l.amount })); }
+        else {
+        ['date', 'desc', 'amount', 'balance', 'debit', 'credit'].forEach((k) => (IMP.map[k] = +f.get('m_' + k)));
         IMP.invert = !!f.get('invert'); IMP.cur = f.get('cur');
         IMP.lines = IMP.map.date >= 0 ? L.extractLines(IMP.rows, IMP.map, { invert: IMP.invert }) : [];
+        }
         $('#impPrev').innerHTML = `<p><b>${IMP.lines.length} líneas detectadas</b>${IMP.lines.length ? ' · del ' + dmy(IMP.lines.reduce((m, l) => (l.date < m ? l.date : m), '9')) + ' al ' + dmy(IMP.lines.reduce((m, l) => (l.date > m ? l.date : m), '0')) : ''}</p>
-          <div class="tbl"><table><tbody>${IMP.lines.slice(0, 6).map((l) => `<tr><td>${dm(l.date)}</td><td>${esc(l.description.slice(0, 34))}</td><td class="${l.amount < 0 ? 'neg' : 'pos'}">${num(l.amount) && (l.amount < 0 ? '−' : '') + num(l.amount)}</td></tr>`).join('')}</tbody></table></div><p class="hint">Negativo = sale plata o consumo; positivo = entra plata o pago.</p>`;
+          <div class="tbl"><table><tbody>${IMP.lines.slice(0, IMP.ai ? 200 : 6).map((l) => `<tr><td>${dm(l.date)}</td><td>${esc(l.description.slice(0, 34))}</td><td class="${l.amount < 0 ? 'neg' : 'pos'}">${num(l.amount) && (l.amount < 0 ? '−' : '') + num(l.amount)}</td></tr>`).join('')}</tbody></table></div><p class="hint">Negativo = sale plata o consumo; positivo = entra plata o pago.</p>`;
       },
       async onSubmit() {
         if (!IMP.lines.length) { toast('No se detectaron líneas: revisá las columnas', true); return false; }
-        await upd('fin_accounts', a.id, { import_mapping: { map: IMP.map, invert: IMP.invert, cur: IMP.cur } });
+        if (!IMP.ai) await upd('fin_accounts', a.id, { import_mapping: { map: IMP.map, invert: IMP.invert, cur: IMP.cur } });
         const imp = await q(sb.from('fin_imports').insert({ group_id: S.gid, account_id: a.id, file_name: IMP.name, n_rows: IMP.lines.length }).select().single());
         const have = new Set(S.lines.filter((l) => l.account_id === a.id).map((l) => l.hash));
-        const rows = IMP.lines.filter((l) => !have.has(l.hash)).map((l) => ({ group_id: S.gid, account_id: a.id, import_id: imp.id, line_date: l.date, description: l.description, amount: l.amount, currency: IMP.cur, balance: l.balance, hash: l.hash }));
+        const rows = IMP.lines.filter((l) => !have.has(l.hash)).map((l) => ({ group_id: S.gid, account_id: a.id, import_id: imp.id, line_date: l.date, description: l.description, amount: l.amount, currency: l.currency || IMP.cur, balance: l.balance == null ? null : l.balance, hash: l.hash }));
         for (let i = 0; i < rows.length; i += 400) { const d = await q(sb.from('fin_statement_lines').upsert(rows.slice(i, i + 400), { onConflict: 'account_id,hash', ignoreDuplicates: true }).select()); S.lines = S.lines.concat(d || []); }
         sortAll(); S.recAcc = a.id;
         toast(rows.length + ' líneas nuevas' + (IMP.lines.length - rows.length ? ' · ' + (IMP.lines.length - rows.length) + ' ya estaban' : ''));
@@ -676,6 +735,8 @@
       <p class="hint">La otra persona crea su cuenta en la app y elige "Ya me pasaron un código".</p></div>
     <form id="fFx" class="card"><h3 class="t0">Tipo de cambio de referencia</h3><p class="muted">Se usa solo para sumar gastos en dólares al presupuesto en pesos.</p>
       <div class="row">${fld('Pesos por dólar', money_in('usd_rate', usdRate() || ''), 'grow')}<button type="button" class="btn" data-act="fxFetch">Traer dólar MEP</button></div><button class="btn pri wide">Guardar</button></form>
+    ${(() => { const ym = L.ym(L.today()), u = S.usage.filter((x) => String(x.created_at).slice(0, 7) === ym), ti = u.reduce((s, x) => s + x.input_tokens, 0), to = u.reduce((s, x) => s + x.output_tokens, 0);
+      return `<div class="card"><h3 class="t0">Lectura con IA · este mes</h3><div class="kv"><span>Archivos leídos</span><b>${u.length}</b></div><div class="kv"><span>Tokens (entrada / salida)</span><b>${nf0.format(ti)} / ${nf0.format(to)}</b></div><div class="kv"><span>Costo estimado (Haiku 5.5)</span><b>US$ ${((ti * 0.1 + to * 0.5) / 1e6).toFixed(4).replace('.', ',')}</b></div></div>`; })()}
     <div class="card"><div class="kv"><span>Sesión</span><b>${esc(S.user.email || '')}</b></div><button class="btn wide" data-act="signOut">Cerrar sesión</button></div>`;
 
   // ---------- Acciones (delegación de eventos) ----------
@@ -685,6 +746,7 @@
     closeSheet,
     sheetDelete: async () => { if (!sheetCb || !sheetCb.onDelete) return; if (!confirm('¿Eliminar? No se puede deshacer.')) return; try { await sheetCb.onDelete(); closeSheet(); rerender(); } catch (e) { fail(e); } },
     newMov: () => movForm(),
+    viewAtt: async (el) => { const w = window.open('', '_blank'); const { data, error } = await sb.storage.from('comprobantes').createSignedUrl(el.dataset.path, 300); if (error || !data) { if (w) w.close(); throw error || new Error('No se pudo abrir'); } if (w) w.location = data.signedUrl; else location.href = data.signedUrl; },
     editMov: (el) => movForm(S.movs.find((m) => m.id === el.dataset.id)),
     month: (el) => { S.month = L.addMonthsYM(S.month, +el.dataset.k); rerender(); },
     editAcc: (el) => accForm(acc(el.dataset.id)),
@@ -720,10 +782,20 @@
     const el = ev.target, k = el.dataset && el.dataset.in; if (!k) return;
     try {
       if (k === 'impAcc') { S.recAcc = el.value; rerender(); }
+      else if (k === 'movFile') await onMovFile(el);
       else if (k === 'impFile') {
         const file = el.files[0]; if (!file) return;
         if (!S.recAcc) { toast('Primero elegí la cuenta', true); el.value = ''; return; }
-        const a = acc(S.recAcc), rows = await readFile(file), saved = a.import_mapping;
+        const a = acc(S.recAcc);
+        if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf' || file.type.startsWith('image/')) {
+          toast('Leyendo el resumen con IA… puede tardar un minuto');
+          const res = await aiRead('extracto', await prepFile(file)), seen = {};
+          const base = (res.result.lineas || []).map((l) => ({ date: L.parseDate(l.fecha), description: String(l.descripcion || '').replace(/\s+/g, ' ').trim(), amount: L.round2(Number(l.importe) || 0), currency: l.moneda === 'USD' ? 'USD' : 'ARS', balance: null }))
+            .filter((l) => l.date && l.amount).map((l) => { const k = l.date + '|' + Math.abs(l.amount).toFixed(2) + '|' + L.norm(l.description); seen[k] = (seen[k] || 0) + 1; return Object.assign(l, { hash: 'ia|' + k + '|' + seen[k] }); });
+          IMP = { accId: a.id, name: file.name, ai: true, base, lines: base, rows: [], map: { headerRow: -1 }, cur: a.currency, truncated: res.truncated };
+          el.value = ''; return importPreview();
+        }
+        const rows = await readFile(file), saved = a.import_mapping;
         const map = L.detectMapping(rows), ok = saved && saved.map && map.headerRow >= 0 && saved.map.headerRow === map.headerRow;
         IMP = { accId: a.id, name: file.name, rows, map: ok ? Object.assign({}, saved.map) : map, invert: saved ? !!saved.invert : L.isCard(a), cur: (saved && saved.cur) || a.currency };
         importPreview();

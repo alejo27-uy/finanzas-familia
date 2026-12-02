@@ -83,3 +83,5 @@ nav a.on { color: var(--pri); font-weight: 700; } nav a.on i { filter: none; }
 .sheet-box footer { display: flex; gap: 10px; padding: 10px 16px calc(12px + var(--safe-b)); border-top: 1px solid var(--line); }
 .toast { position: fixed; left: 50%; bottom: calc(96px + var(--safe-b)); transform: translateX(-50%) translateY(20px); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-size: .92rem; opacity: 0; pointer-events: none; transition: .2s; z-index: 20; max-width: 90vw; text-align: center; }
 .toast.show { opacity: 1; transform: translateX(-50%); } .toast.bad { background: var(--neg); color: #fff; }
+
+.attach { align-items: center; } .attach .check { margin: 0; white-space: nowrap; }
