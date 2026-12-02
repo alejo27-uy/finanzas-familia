@@ -225,7 +225,7 @@
     const file = input.files[0], form = $('#sheetForm'); if (!file || !form) return;
     const lbl = $('#attLbl'), info = $('#attInfo');
     ATT = await prepFile(file);
-    lbl.textContent = 'Comprobante listo (' + Math.round(ATT.blob.size / 1024) + ' KB)';
+    lbl.textContent = 'Adjunto listo';
     if (!$('[name=ai]', form).checked) { info.textContent = 'Se guarda junto al movimiento.'; return; }
     info.textContent = 'Leyendo con IA…';
     try {
